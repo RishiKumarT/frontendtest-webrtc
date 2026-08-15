@@ -595,3 +595,74 @@
   color: var(--accent);
 }
 
+/* Screen Share Section Styling */
+.screen-shares-section {
+  border-top: 1px solid var(--border);
+  margin-top: 24px;
+  padding-top: 24px;
+  width: 100%;
+  text-align: left;
+}
+
+.screen-shares-section h3 {
+  margin: 0 0 16px 0;
+  font-size: 1.25rem;
+  color: var(--text-h);
+  font-family: var(--sans);
+  font-weight: 600;
+}
+
+.screen-shares-grid {
+  display: grid;
+  grid-template-columns: 1fr; /* Screen share takes full width of sandbox container */
+  gap: 20px;
+}
+
+.screen-share-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.screen-video-wrapper {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background-color: #0f1015; /* Dark screen slate background */
+  border-radius: 12px;
+  overflow: hidden;
+  position: relative;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.screen-share-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain; /* Avoid cropping screen sharing text */
+}
+
+.screen-share-info-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 6px 10px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.screen-share-label {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-h);
+}
+
+

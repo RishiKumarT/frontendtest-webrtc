@@ -14,11 +14,15 @@ export default function MeetingRoom() {
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
   const [videoTrack, setVideoTrack] = useState(null);
   const [remoteParticipants, setRemoteParticipants] = useState([]);
+  const [localScreenShareEnabled, setLocalScreenShareEnabled] = useState(false);
+  const [screenShares, setScreenShares] = useState([]);
 
   const roomRef = useRef(null);
 
   const updateParticipants = () => {
     if (!roomRef.current) return;
+
+    // 1. Remote participants camera & mic mapping
     const parts = Array.from(roomRef.current.remoteParticipants.values()).map(p => {
       const videoPub = p.getTrackPublication(Track.Source.Camera);
       const videoTrack = videoPub?.isSubscribed ? videoPub.videoTrack : null;
@@ -31,10 +35,41 @@ export default function MeetingRoom() {
         sid: p.sid,
         videoTrack,
         audioTrack,
-        cameraEnabled: videoPub?.isEnabled ?? false,
+        cameraEnabled: p.isCameraEnabled,
+        microphoneEnabled: p.isMicrophoneEnabled,
       };
     });
     setRemoteParticipants(parts);
+
+    // 2. Active screen-share tracks (local and remote)
+    const shares = [];
+
+    // Local screen share track
+    const local = roomRef.current.localParticipant;
+    const localScreenPub = local.getTrackPublication(Track.Source.ScreenShare);
+    if (localScreenPub?.track) {
+      shares.push({
+        identity: localParticipant || userId || 'You',
+        sid: 'local-screen',
+        isLocal: true,
+        track: localScreenPub.track,
+      });
+    }
+
+    // Remote screen share tracks
+    Array.from(roomRef.current.remoteParticipants.values()).forEach(p => {
+      const screenPub = p.getTrackPublication(Track.Source.ScreenShare);
+      if (screenPub?.isSubscribed && screenPub.track) {
+        shares.push({
+          identity: p.identity,
+          sid: `${p.sid}-screen`,
+          isLocal: false,
+          track: screenPub.track,
+        });
+      }
+    });
+
+    setScreenShares(shares);
   };
 
   // Automatically disconnect and clean up on component unmount
@@ -98,6 +133,8 @@ export default function MeetingRoom() {
         setMicrophoneEnabled(false);
         setVideoTrack(null);
         setRemoteParticipants([]);
+        setScreenShares([]);
+        setLocalScreenShareEnabled(false);
         roomRef.current = null;
       });
 
@@ -109,6 +146,13 @@ export default function MeetingRoom() {
       room.on(RoomEvent.TrackUnmuted, updateParticipants);
       room.on(RoomEvent.TrackPublished, updateParticipants);
       room.on(RoomEvent.TrackUnpublished, updateParticipants);
+      room.on(RoomEvent.LocalTrackPublished, updateParticipants);
+      room.on(RoomEvent.LocalTrackUnpublished, (publication) => {
+        if (publication.source === Track.Source.ScreenShare) {
+          setLocalScreenShareEnabled(false);
+        }
+        updateParticipants();
+      });
 
       // 3. Connect to LiveKit Server
       setStatus('Connecting to LiveKit...');
@@ -225,6 +269,8 @@ export default function MeetingRoom() {
       setMicrophoneEnabled(false);
       setVideoTrack(null);
       setRemoteParticipants([]);
+      setScreenShares([]);
+      setLocalScreenShareEnabled(false);
       setSuccess('Left meeting');
       setStatus('Disconnected');
     } catch (err) {
@@ -245,6 +291,8 @@ export default function MeetingRoom() {
     setMicrophoneEnabled(false);
     setVideoTrack(null);
     setRemoteParticipants([]);
+    setScreenShares([]);
+    setLocalScreenShareEnabled(false);
   };
 
   const toggleMicrophone = async () => {
@@ -278,6 +326,24 @@ export default function MeetingRoom() {
       setError("Camera permission was denied.");
       setCameraEnabled(false);
       setVideoTrack(null);
+    }
+  };
+
+  const toggleScreenShare = async () => {
+    if (!roomRef.current) return;
+    try {
+      const targetState = !localScreenShareEnabled;
+      await roomRef.current.localParticipant.setScreenShareEnabled(targetState);
+      setLocalScreenShareEnabled(targetState);
+      setError('');
+    } catch (err) {
+      console.error("Failed to toggle screen share:", err);
+      if (err.name === 'NotAllowedError' || err.message?.includes('Permission denied')) {
+        setError('Screen sharing permission was denied or cancelled.');
+      } else {
+        setError(err.message || 'Failed to start screen sharing.');
+      }
+      setLocalScreenShareEnabled(false);
     }
   };
 
@@ -423,6 +489,26 @@ export default function MeetingRoom() {
                 >
                   {cameraEnabled ? '📷 Camera On' : '📷 Camera Off'}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={toggleScreenShare}
+                  className={`btn-media ${localScreenShareEnabled ? 'media-on' : 'media-off'}`}
+                  disabled={loading}
+                >
+                  {localScreenShareEnabled ? '🖥️ Stop Sharing' : '🖥️ Share Screen'}
+                </button>
+              </div>
+            )}
+
+            {isConnected && screenShares.length > 0 && (
+              <div className="screen-shares-section">
+                <h3>Screen Shares</h3>
+                <div className="screen-shares-grid">
+                  {screenShares.map(s => (
+                    <ScreenShareTile key={s.sid} share={s} />
+                  ))}
+                </div>
               </div>
             )}
 
@@ -512,6 +598,37 @@ function ParticipantTile({ participant }) {
         <span className="participant-name">
           {identity} {isLocal && '(You)'}
         </span>
+      </div>
+    </div>
+  );
+}
+
+function ScreenShareTile({ share }) {
+  const videoRef = useRef(null);
+  const { track, identity, isLocal } = share;
+
+  useEffect(() => {
+    if (track && videoRef.current) {
+      track.attach(videoRef.current);
+      return () => {
+        track.detach(videoRef.current);
+      };
+    }
+  }, [track]);
+
+  return (
+    <div className="screen-share-card">
+      <div className="screen-video-wrapper">
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted={isLocal}
+          className="screen-share-video"
+        />
+      </div>
+      <div className="screen-share-info-bar">
+        <span className="screen-share-label">🖥️ {identity}'s Screen</span>
       </div>
     </div>
   );
