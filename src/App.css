@@ -462,5 +462,75 @@
   background: rgba(239, 68, 68, 0.1);
   border-color: rgba(239, 68, 68, 0.6);
 }
+/* Remote Participants Styles */
+.remote-participants-section {
+  border-top: 1px solid var(--border);
+  margin-top: 24px;
+  padding-top: 24px;
+  width: 100%;
+  text-align: left;
+}
 
+.remote-participants-section h3 {
+  margin: 0 0 16px 0;
+  font-size: 1.25rem;
+  color: var(--text-h);
+  font-family: var(--sans);
+  font-weight: 600;
+}
 
+.no-participants {
+  color: var(--text);
+  font-size: 0.95rem;
+  font-style: italic;
+}
+
+.remote-participants-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.remote-participant-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform 0.2s ease;
+}
+
+.remote-participant-card:hover {
+  transform: translateY(-2px);
+}
+
+.remote-participant-card .video-wrapper {
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+}
+
+.remote-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Remote videos are NOT mirrored */
+}
+
+.participant-info {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.participant-identity {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-h);
+  background: var(--code-bg);
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}

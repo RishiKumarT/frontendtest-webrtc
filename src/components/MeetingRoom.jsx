@@ -13,9 +13,30 @@ export default function MeetingRoom() {
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
   const [videoTrack, setVideoTrack] = useState(null);
+  const [remoteParticipants, setRemoteParticipants] = useState([]);
 
   const roomRef = useRef(null);
   const videoRef = useRef(null);
+
+  const updateParticipants = () => {
+    if (!roomRef.current) return;
+    const parts = Array.from(roomRef.current.remoteParticipants.values()).map(p => {
+      const videoPub = p.getTrackPublication(Track.Source.Camera);
+      const videoTrack = videoPub?.isSubscribed ? videoPub.videoTrack : null;
+
+      const audioPub = p.getTrackPublication(Track.Source.Microphone);
+      const audioTrack = audioPub?.isSubscribed ? audioPub.audioTrack : null;
+
+      return {
+        identity: p.identity,
+        sid: p.sid,
+        videoTrack,
+        audioTrack,
+        cameraEnabled: videoPub?.isEnabled ?? false,
+      };
+    });
+    setRemoteParticipants(parts);
+  };
 
   // Automatically disconnect and clean up on component unmount
   useEffect(() => {
@@ -67,6 +88,7 @@ export default function MeetingRoom() {
       room.on(RoomEvent.Connected, () => {
         setRoomName(room.name);
         setLocalParticipant(room.localParticipant?.identity || userId);
+        updateParticipants();
       });
 
       room.on(RoomEvent.Disconnected, () => {
@@ -76,8 +98,18 @@ export default function MeetingRoom() {
         setCameraEnabled(false);
         setMicrophoneEnabled(false);
         setVideoTrack(null);
+        setRemoteParticipants([]);
         roomRef.current = null;
       });
+
+      room.on(RoomEvent.ParticipantConnected, updateParticipants);
+      room.on(RoomEvent.ParticipantDisconnected, updateParticipants);
+      room.on(RoomEvent.TrackSubscribed, updateParticipants);
+      room.on(RoomEvent.TrackUnsubscribed, updateParticipants);
+      room.on(RoomEvent.TrackMuted, updateParticipants);
+      room.on(RoomEvent.TrackUnmuted, updateParticipants);
+      room.on(RoomEvent.TrackPublished, updateParticipants);
+      room.on(RoomEvent.TrackUnpublished, updateParticipants);
 
       // 3. Connect to LiveKit Server
       setStatus('Connecting to LiveKit...');
@@ -193,6 +225,7 @@ export default function MeetingRoom() {
       setCameraEnabled(false);
       setMicrophoneEnabled(false);
       setVideoTrack(null);
+      setRemoteParticipants([]);
       setSuccess('Left meeting');
       setStatus('Disconnected');
     } catch (err) {
@@ -212,6 +245,7 @@ export default function MeetingRoom() {
     setCameraEnabled(false);
     setMicrophoneEnabled(false);
     setVideoTrack(null);
+    setRemoteParticipants([]);
   };
 
   const toggleMicrophone = async () => {
@@ -401,6 +435,21 @@ export default function MeetingRoom() {
               </div>
             )}
 
+            {isConnected && (
+              <div className="remote-participants-section">
+                <h3>Remote Participants</h3>
+                {remoteParticipants.length === 0 ? (
+                  <p className="no-participants">No other participants in the room.</p>
+                ) : (
+                  <div className="remote-participants-grid">
+                    {remoteParticipants.map(p => (
+                      <RemoteParticipantView key={p.sid || p.identity} participant={p} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="button-group">
               <button
                 onClick={handleLeave}
@@ -426,6 +475,59 @@ export default function MeetingRoom() {
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+function RemoteParticipantView({ participant }) {
+  const videoRef = useRef(null);
+  const audioRef = useRef(null);
+
+  const { videoTrack, audioTrack, identity } = participant;
+
+  // Attach video track
+  useEffect(() => {
+    if (videoTrack && videoRef.current) {
+      videoTrack.attach(videoRef.current);
+      return () => {
+        videoTrack.detach(videoRef.current);
+      };
+    }
+  }, [videoTrack]);
+
+  // Attach audio track
+  useEffect(() => {
+    if (audioTrack && audioRef.current) {
+      audioTrack.attach(audioRef.current);
+      return () => {
+        audioTrack.detach(audioRef.current);
+      };
+    }
+  }, [audioTrack]);
+
+  return (
+    <div className="remote-participant-card">
+      <div className="video-wrapper">
+        {videoTrack ? (
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            className="remote-video"
+          />
+        ) : (
+          <div className="video-placeholder">
+            <span className="placeholder-icon">📷</span>
+            <span className="placeholder-text">Camera Off</span>
+          </div>
+        )}
+      </div>
+      {audioTrack && (
+        <audio ref={audioRef} autoPlay />
+      )}
+      <div className="participant-info">
+        <span className="participant-identity">{identity}</span>
       </div>
     </div>
   );
