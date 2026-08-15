@@ -16,7 +16,6 @@ export default function MeetingRoom() {
   const [remoteParticipants, setRemoteParticipants] = useState([]);
 
   const roomRef = useRef(null);
-  const videoRef = useRef(null);
 
   const updateParticipants = () => {
     if (!roomRef.current) return;
@@ -282,20 +281,23 @@ export default function MeetingRoom() {
     }
   };
 
-  // Effect to attach/detach the video track to the video element
-  useEffect(() => {
-    if (videoTrack && videoRef.current) {
-      videoTrack.attach(videoRef.current);
-      return () => {
-        videoTrack.detach(videoRef.current);
-      };
-    }
-  }, [videoTrack]);
-
   const isConnected =
     status === 'Connected to LiveKit' ||
     status === 'Recording attendance...' ||
     status === 'Joined meeting successfully';
+
+  const allParticipants = [];
+  if (roomRef.current) {
+    allParticipants.push({
+      identity: localParticipant || userId || 'You',
+      sid: 'local',
+      isLocal: true,
+      videoTrack: videoTrack,
+      cameraEnabled: cameraEnabled,
+      microphoneEnabled: microphoneEnabled,
+    });
+  }
+  allParticipants.push(...remoteParticipants);
 
   return (
     <div className="test-panel-container">
@@ -395,58 +397,32 @@ export default function MeetingRoom() {
             </div>
 
             {isConnected && (
-              <div className="local-media-sandbox">
-                <div className="video-wrapper">
-                  {cameraEnabled && videoTrack ? (
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className="local-video"
-                    />
-                  ) : (
-                    <div className="video-placeholder">
-                      <span className="placeholder-icon">📷</span>
-                      <span className="placeholder-text">Camera Off</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="media-controls">
-                  <button
-                    type="button"
-                    onClick={toggleMicrophone}
-                    className={`btn-media ${microphoneEnabled ? 'media-on' : 'media-off'}`}
-                    disabled={loading}
-                  >
-                    {microphoneEnabled ? '🎙 Microphone On' : '🔇 Microphone Off'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleCamera}
-                    className={`btn-media ${cameraEnabled ? 'media-on' : 'media-off'}`}
-                    disabled={loading}
-                  >
-                    {cameraEnabled ? '📷 Camera On' : '📷 Camera Off'}
-                  </button>
-                </div>
+              <div className="participants-grid" data-count={allParticipants.length}>
+                {allParticipants.map(p => (
+                  <ParticipantTile key={p.sid || p.identity} participant={p} />
+                ))}
               </div>
             )}
 
             {isConnected && (
-              <div className="remote-participants-section">
-                <h3>Remote Participants</h3>
-                {remoteParticipants.length === 0 ? (
-                  <p className="no-participants">No other participants in the room.</p>
-                ) : (
-                  <div className="remote-participants-grid">
-                    {remoteParticipants.map(p => (
-                      <RemoteParticipantView key={p.sid || p.identity} participant={p} />
-                    ))}
-                  </div>
-                )}
+              <div className="media-controls">
+                <button
+                  type="button"
+                  onClick={toggleMicrophone}
+                  className={`btn-media ${microphoneEnabled ? 'media-on' : 'media-off'}`}
+                  disabled={loading}
+                >
+                  {microphoneEnabled ? '🎙️ Microphone On' : '🔇 Microphone Off'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleCamera}
+                  className={`btn-media ${cameraEnabled ? 'media-on' : 'media-off'}`}
+                  disabled={loading}
+                >
+                  {cameraEnabled ? '📷 Camera On' : '📷 Camera Off'}
+                </button>
               </div>
             )}
 
@@ -480,11 +456,11 @@ export default function MeetingRoom() {
   );
 }
 
-function RemoteParticipantView({ participant }) {
+function ParticipantTile({ participant }) {
   const videoRef = useRef(null);
   const audioRef = useRef(null);
 
-  const { videoTrack, audioTrack, identity } = participant;
+  const { videoTrack, audioTrack, identity, isLocal, cameraEnabled, microphoneEnabled } = participant;
 
   // Attach video track
   useEffect(() => {
@@ -496,38 +472,46 @@ function RemoteParticipantView({ participant }) {
     }
   }, [videoTrack]);
 
-  // Attach audio track
+  // Attach audio track (only for remote participants)
   useEffect(() => {
-    if (audioTrack && audioRef.current) {
+    if (!isLocal && audioTrack && audioRef.current) {
       audioTrack.attach(audioRef.current);
       return () => {
         audioTrack.detach(audioRef.current);
       };
     }
-  }, [audioTrack]);
+  }, [isLocal, audioTrack]);
 
   return (
-    <div className="remote-participant-card">
+    <div className={`participant-tile ${isLocal ? 'local-participant-tile' : ''}`}>
       <div className="video-wrapper">
-        {videoTrack ? (
+        {cameraEnabled && videoTrack ? (
           <video
             ref={videoRef}
             autoPlay
             playsInline
-            className="remote-video"
+            muted={isLocal}
+            className={isLocal ? "local-video" : "remote-video"}
           />
         ) : (
           <div className="video-placeholder">
-            <span className="placeholder-icon">📷</span>
+            <span className="placeholder-icon">👤</span>
             <span className="placeholder-text">Camera Off</span>
           </div>
         )}
       </div>
-      {audioTrack && (
+
+      {!isLocal && audioTrack && (
         <audio ref={audioRef} autoPlay />
       )}
-      <div className="participant-info">
-        <span className="participant-identity">{identity}</span>
+
+      <div className="participant-info-bar">
+        <span className="mic-status-icon">
+          {microphoneEnabled ? '🎙️' : '🔇'}
+        </span>
+        <span className="participant-name">
+          {identity} {isLocal && '(You)'}
+        </span>
       </div>
     </div>
   );
