@@ -16,8 +16,11 @@ export default function MeetingRoom() {
   const [remoteParticipants, setRemoteParticipants] = useState([]);
   const [localScreenShareEnabled, setLocalScreenShareEnabled] = useState(false);
   const [screenShares, setScreenShares] = useState([]);
+  const [isOwner, setIsOwner] = useState(false);
 
   const roomRef = useRef(null);
+  const stompRef = useRef(null);
+  const stompSubIdRef = useRef(null);
 
   const updateParticipants = () => {
     if (!roomRef.current) return;
@@ -77,6 +80,9 @@ export default function MeetingRoom() {
     return () => {
       if (roomRef.current) {
         roomRef.current.disconnect();
+      }
+      if (stompRef.current) {
+        stompRef.current.disconnect();
       }
     };
   }, []);
@@ -214,6 +220,64 @@ export default function MeetingRoom() {
         }
 
         setStatus('Joined meeting successfully');
+
+        // Fetch meeting and room details to determine if current user is owner
+        try {
+          const meetRes = await fetch(
+            `http://localhost:8080/api/meetings/${encodeURIComponent(meetingId)}?userId=${encodeURIComponent(userId)}`
+          );
+          if (meetRes.ok) {
+            const meetData = await meetRes.json();
+            if (meetData.roomId) {
+              const roomRes = await fetch(
+                `http://localhost:8080/api/rooms/${encodeURIComponent(meetData.roomId)}`
+              );
+              if (roomRes.ok) {
+                const roomData = await roomRes.json();
+                setIsOwner(roomData.ownerId.toString() === userId.toString());
+              }
+            }
+          }
+        } catch (ownerErr) {
+          console.error("Failed to determine meeting owner:", ownerErr);
+        }
+
+        // Initialize STOMP WebSocket client
+        const stomp = new StompClient('ws://localhost:8080/ws');
+        stompRef.current = stomp;
+        stomp.onConnect = () => {
+          console.log("STOMP WebSocket connected");
+          const subId = stomp.subscribe(`/topic/meeting/${meetingId}/participant-events`, (event) => {
+            console.log("Received participant event:", event);
+            if (event.type === 'KICKED') {
+              if (String(event.userId) === String(userId)) {
+                setError('You were removed from the meeting.');
+                if (roomRef.current) {
+                  roomRef.current.disconnect();
+                  roomRef.current = null;
+                }
+                setRoomName('');
+                setLocalParticipant('');
+                setCameraEnabled(false);
+                setMicrophoneEnabled(false);
+                setVideoTrack(null);
+                setRemoteParticipants([]);
+                setScreenShares([]);
+                setLocalScreenShareEnabled(false);
+                setIsOwner(false);
+                setStatus('Disconnected');
+
+                if (stompRef.current) {
+                  stompRef.current.disconnect();
+                  stompRef.current = null;
+                }
+                stompSubIdRef.current = null;
+              }
+            }
+          });
+          stompSubIdRef.current = subId;
+        };
+        stomp.connect();
       } catch (attendanceErr) {
         console.error('Attendance recording failed:', attendanceErr);
         setError('LiveKit connected, but attendance could not be recorded.');
@@ -347,6 +411,31 @@ export default function MeetingRoom() {
     }
   };
 
+  const handleKick = async (participantUserId) => {
+    if (loading) return;
+    setLoading(true);
+    setError('');
+    setSuccess('');
+    try {
+      const response = await fetch(
+        `http://localhost:8080/api/meetings/${encodeURIComponent(meetingId)}/participants/${encodeURIComponent(participantUserId)}?userId=${encodeURIComponent(userId)}`,
+        {
+          method: 'DELETE',
+        }
+      );
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(text || `Kick API error: ${response.status}`);
+      }
+      setSuccess('Participant removed');
+    } catch (err) {
+      console.error("Failed to kick participant:", err);
+      setError(err.message || 'Failed to kick participant.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const isConnected =
     status === 'Connected to LiveKit' ||
     status === 'Recording attendance...' ||
@@ -465,7 +554,13 @@ export default function MeetingRoom() {
             {isConnected && (
               <div className="participants-grid" data-count={allParticipants.length}>
                 {allParticipants.map(p => (
-                  <ParticipantTile key={p.sid || p.identity} participant={p} />
+                  <ParticipantTile
+                    key={p.sid || p.identity}
+                    participant={p}
+                    isOwner={isOwner}
+                    onKick={handleKick}
+                    loading={loading}
+                  />
                 ))}
               </div>
             )}
@@ -542,7 +637,7 @@ export default function MeetingRoom() {
   );
 }
 
-function ParticipantTile({ participant }) {
+function ParticipantTile({ participant, isOwner, onKick, loading }) {
   const videoRef = useRef(null);
   const audioRef = useRef(null);
 
@@ -599,6 +694,17 @@ function ParticipantTile({ participant }) {
           {identity} {isLocal && '(You)'}
         </span>
       </div>
+
+      {isOwner && !isLocal && (
+        <button
+          type="button"
+          onClick={() => onKick(identity)}
+          className="btn-kick"
+          disabled={loading}
+        >
+          Kick
+        </button>
+      )}
     </div>
   );
 }
@@ -632,4 +738,97 @@ function ScreenShareTile({ share }) {
       </div>
     </div>
   );
+}
+
+class StompClient {
+  constructor(url) {
+    this.url = url;
+    this.ws = null;
+    this.connected = false;
+    this.subscriptions = new Map();
+    this.onConnect = null;
+    this.onDisconnect = null;
+  }
+
+  connect() {
+    this.ws = new WebSocket(this.url);
+    this.ws.onopen = () => {
+      const frame = "CONNECT\naccept-version:1.1,1.2\nheart-beat:10000,10000\n\n\u0000";
+      this.ws.send(frame);
+    };
+
+    this.ws.onmessage = (event) => {
+      const data = event.data.replace(/\r\n/g, '\n');
+      const lines = data.split('\n');
+      const command = lines[0].trim();
+
+      if (command === 'CONNECTED') {
+        this.connected = true;
+        this.subscriptions.forEach((sub, subId) => {
+          const frame = `SUBSCRIBE\nid:${subId}\ndestination:${sub.destination}\nack:auto\n\n\u0000`;
+          this.ws.send(frame);
+        });
+        if (this.onConnect) this.onConnect();
+      } else if (command === 'MESSAGE') {
+        let i = 1;
+        const headers = {};
+        while (i < lines.length && lines[i].trim() !== '') {
+          const line = lines[i];
+          const colonIdx = line.indexOf(':');
+          if (colonIdx !== -1) {
+            const name = line.substring(0, colonIdx).trim();
+            const value = line.substring(colonIdx + 1).trim();
+            headers[name] = value;
+          }
+          i++;
+        }
+        const bodyStart = data.indexOf('\n\n') + 2;
+        const bodyEnd = data.lastIndexOf('\u0000');
+        const body = data.substring(bodyStart, bodyEnd !== -1 ? bodyEnd : data.length).trim();
+        
+        const subId = headers['subscription'];
+        const sub = this.subscriptions.get(subId);
+        if (sub && sub.callback) {
+          try {
+            sub.callback(JSON.parse(body));
+          } catch (e) {
+            sub.callback(body);
+          }
+        }
+      }
+    };
+
+    this.ws.onclose = () => {
+      this.connected = false;
+      if (this.onDisconnect) this.onDisconnect();
+    };
+
+    this.ws.onerror = (err) => {
+      console.error("STOMP WebSocket error:", err);
+    };
+  }
+
+  subscribe(destination, callback) {
+    const subId = 'sub-' + Math.random().toString(36).substring(2, 11);
+    this.subscriptions.set(subId, { destination, callback });
+    if (this.connected && this.ws.readyState === WebSocket.OPEN) {
+      const frame = `SUBSCRIBE\nid:${subId}\ndestination:${destination}\nack:auto\n\n\u0000`;
+      this.ws.send(frame);
+    }
+    return subId;
+  }
+
+  unsubscribe(subId) {
+    this.subscriptions.delete(subId);
+    if (this.connected && this.ws.readyState === WebSocket.OPEN) {
+      const frame = `UNSUBSCRIBE\nid:${subId}\n\n\u0000`;
+      this.ws.send(frame);
+    }
+  }
+
+  disconnect() {
+    if (this.ws) {
+      this.ws.close();
+    }
+  }
 }
