@@ -21,6 +21,8 @@ export default function MeetingRoom() {
   const roomRef = useRef(null);
   const stompRef = useRef(null);
   const stompSubIdRef = useRef(null);
+  const stompMeetingSubIdRef = useRef(null);
+  const meetingEndedRef = useRef(false);
 
   const updateParticipants = () => {
     if (!roomRef.current) return;
@@ -75,15 +77,57 @@ export default function MeetingRoom() {
     setScreenShares(shares);
   };
 
+  const cleanUpWebsocket = () => {
+    if (stompRef.current) {
+      if (stompSubIdRef.current) {
+        stompRef.current.unsubscribe(stompSubIdRef.current);
+        stompSubIdRef.current = null;
+      }
+      if (stompMeetingSubIdRef.current) {
+        stompRef.current.unsubscribe(stompMeetingSubIdRef.current);
+        stompMeetingSubIdRef.current = null;
+      }
+      stompRef.current.disconnect();
+      stompRef.current = null;
+    }
+  };
+
+  const handleMeetingEnded = () => {
+    if (meetingEndedRef.current) return;
+    meetingEndedRef.current = true;
+
+    // 1. Clean up STOMP
+    cleanUpWebsocket();
+
+    // 2. Disconnect from LiveKit room
+    if (roomRef.current) {
+      roomRef.current.removeAllListeners();
+      roomRef.current.disconnect();
+      roomRef.current = null;
+    }
+
+    // 3. Reset state for meeting ended
+    setRoomName('');
+    setLocalParticipant('');
+    setCameraEnabled(false);
+    setMicrophoneEnabled(false);
+    setVideoTrack(null);
+    setRemoteParticipants([]);
+    setScreenShares([]);
+    setLocalScreenShareEnabled(false);
+    setIsOwner(false);
+    setSuccess('');
+    setError('');
+    setStatus('MeetingEnded');
+  };
+
   // Automatically disconnect and clean up on component unmount
   useEffect(() => {
     return () => {
       if (roomRef.current) {
         roomRef.current.disconnect();
       }
-      if (stompRef.current) {
-        stompRef.current.disconnect();
-      }
+      cleanUpWebsocket();
     };
   }, []);
 
@@ -94,6 +138,7 @@ export default function MeetingRoom() {
       return;
     }
 
+    meetingEndedRef.current = false;
     setError('');
     setSuccess('');
     setLoading(true);
@@ -222,12 +267,14 @@ export default function MeetingRoom() {
         setStatus('Joined meeting successfully');
 
         // Fetch meeting and room details to determine if current user is owner
+        let roomIdVal = null;
         try {
           const meetRes = await fetch(
             `http://localhost:8080/api/meetings/${encodeURIComponent(meetingId)}?userId=${encodeURIComponent(userId)}`
           );
           if (meetRes.ok) {
             const meetData = await meetRes.json();
+            roomIdVal = meetData.roomId;
             if (meetData.roomId) {
               const roomRes = await fetch(
                 `http://localhost:8080/api/rooms/${encodeURIComponent(meetData.roomId)}`
@@ -276,6 +323,19 @@ export default function MeetingRoom() {
             }
           });
           stompSubIdRef.current = subId;
+
+          // Subscribe to meeting status channel
+          if (roomIdVal) {
+            const meetingSubId = stomp.subscribe(`/topic/rooms/${roomIdVal}/meetings`, (event) => {
+              console.log("Received meeting status event:", event);
+              if (event && String(event.meetingId) === String(meetingId)) {
+                if (event.status === 'ENDED') {
+                  handleMeetingEnded();
+                }
+              }
+            });
+            stompMeetingSubIdRef.current = meetingSubId;
+          }
         };
         stomp.connect();
       } catch (attendanceErr) {
@@ -326,6 +386,9 @@ export default function MeetingRoom() {
         roomRef.current = null;
       }
 
+      // Clean up STOMP websocket connection
+      cleanUpWebsocket();
+
       // 3. Clear state and show success
       setRoomName('');
       setLocalParticipant('');
@@ -346,10 +409,45 @@ export default function MeetingRoom() {
     }
   };
 
+  const handleEndMeeting = async () => {
+    if (loading) return;
+    setLoading(true);
+    setError('');
+    setSuccess('');
+    setStatus('Ending meeting...');
+
+    try {
+      const response = await fetch(
+        `http://localhost:8080/api/meetings/${encodeURIComponent(meetingId)}/end?userId=${encodeURIComponent(userId)}`,
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(`Spring Boot end meeting error: ${response.status} ${response.statusText}`);
+      }
+
+      setSuccess('Meeting end request sent');
+      setStatus('Waiting for meeting to end...');
+    } catch (err) {
+      console.error('End meeting failed:', err);
+      setError(err.message || 'Failed to end the meeting. Please try again.');
+      setStatus('Connected to LiveKit');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleDisconnect = () => {
     if (roomRef.current) {
       roomRef.current.disconnect();
+      roomRef.current = null;
     }
+    cleanUpWebsocket();
     setSuccess('Disconnected');
     setCameraEnabled(false);
     setMicrophoneEnabled(false);
@@ -357,6 +455,7 @@ export default function MeetingRoom() {
     setRemoteParticipants([]);
     setScreenShares([]);
     setLocalScreenShareEnabled(false);
+    setStatus('Disconnected');
   };
 
   const toggleMicrophone = async () => {
@@ -439,7 +538,9 @@ export default function MeetingRoom() {
   const isConnected =
     status === 'Connected to LiveKit' ||
     status === 'Recording attendance...' ||
-    status === 'Joined meeting successfully';
+    status === 'Joined meeting successfully' ||
+    status === 'Ending meeting...' ||
+    status === 'Waiting for meeting to end...';
 
   const allParticipants = [];
   if (roomRef.current) {
@@ -477,7 +578,24 @@ export default function MeetingRoom() {
           </div>
         )}
 
-        {status === 'Disconnected' ? (
+        {status === 'MeetingEnded' ? (
+          <div className="meeting-ended-container" style={{ textAlign: 'center', padding: '40px 20px' }}>
+            <h3 className="meeting-ended-title" style={{ fontSize: '24px', fontWeight: 'bold', marginBottom: '15px', color: '#e0e0e0' }}>MEETING ENDED</h3>
+            <p className="meeting-ended-text" style={{ fontSize: '16px', color: '#a0a0a0', marginBottom: '30px' }}>This meeting has ended.</p>
+            <button
+              id="btn-back-lobby"
+              onClick={() => {
+                setStatus('Disconnected');
+                setError('');
+                setSuccess('');
+              }}
+              className="btn btn-primary btn-back"
+              style={{ minWidth: '120px' }}
+            >
+              Back
+            </button>
+          </div>
+        ) : status === 'Disconnected' ? (
           <form onSubmit={handleJoin} className="test-form">
             <div className="form-group">
               <label htmlFor="meetingId">Meeting ID</label>
@@ -529,7 +647,8 @@ export default function MeetingRoom() {
                     status === 'Requesting meeting access...' || 
                     status === 'Connecting to LiveKit...' || 
                     status === 'Recording attendance...' ||
-                    status === 'Leaving meeting...'
+                    status === 'Leaving meeting...' ||
+                    status === 'Ending meeting...'
                   ) && (
                     <span className="spinner small-spinner"></span>
                   )}
@@ -608,19 +727,35 @@ export default function MeetingRoom() {
             )}
 
             <div className="button-group">
-              <button
-                onClick={handleLeave}
-                className="btn btn-primary"
-                disabled={loading}
-              >
-                {loading && status === 'Leaving meeting...' ? (
-                  <>
-                    <span className="spinner"></span> Leaving...
-                  </>
-                ) : (
-                  'Leave Meeting'
-                )}
-              </button>
+              {isOwner ? (
+                <button
+                  onClick={handleEndMeeting}
+                  className="btn btn-danger btn-end-meeting"
+                  disabled={loading}
+                >
+                  {loading && status === 'Ending meeting...' ? (
+                    <>
+                      <span className="spinner"></span> Ending...
+                    </>
+                  ) : (
+                    'End Meeting'
+                  )}
+                </button>
+              ) : (
+                <button
+                  onClick={handleLeave}
+                  className="btn btn-primary"
+                  disabled={loading}
+                >
+                  {loading && status === 'Leaving meeting...' ? (
+                    <>
+                      <span className="spinner"></span> Leaving...
+                    </>
+                  ) : (
+                    'Leave Meeting'
+                  )}
+                </button>
+              )}
 
               <button
                 onClick={handleDisconnect}
